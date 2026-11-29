@@ -23,8 +23,10 @@ FROM ${BASE_IMAGE}
 # children (the GUI path); SSH logins get a fresh PAM environment, so the
 # entrypoint hook in rootfs/ additionally seeds the documented config-file
 # switch (~/.config/opencode/opencode.json with "autoupdate": false) into the
-# home of the user created at boot. Auth still lands in the user's own
-# ~/.local/share/opencode.
+# home of the user created at boot; the shared 05-sync-resources hook adds the 
+# discovered skill directories to the `skills` array in the same file. 
+# Auth still lands in the user's own ~/.local/share/opencode. 
+# See docs/agent-resources.md.
 #
 # The version is pinned: without --version the installer resolves "latest"
 # through an anonymous api.github.com call, which fails under the rate limit

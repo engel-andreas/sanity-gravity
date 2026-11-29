@@ -142,3 +142,71 @@ pattern:
   the binary is installed and runnable *by the non-root user*. The module
   auto-skips when the image has not been built locally, so the suite stays
   green on machines that never built your agent.
+
+## 6. Agent resource registration
+
+All major agent CLIs support the open [Agent Skills](https://agentskills.io)
+standard (`SKILL.md` files in defined directories). Since resources in the
+mounted workspace may live in subdirectories the agent cannot discover on its
+own, sanity-gravity bridges them at container startup.
+
+### How it works
+
+A shared utility at `/usr/local/bin/sync-agent-resource.sh` (installed in the
+base rootfs) is called by `/etc/entrypoint.d/05-sync-resources.sh` before all
+agent-specific `10-*` hooks. The agent itself contributes **no** sync code —
+everything is declarative in `/etc/agent-resources.toml`:
+
+- **resource types** defined by marker files (`SKILL.md`, `AGENT.md`,
+  `COMMAND.md`, `.claude-plugin/marketplace.json`, `*.mcp.json`, ...);
+- **workspace sources** per type, including globs such as `skills-*`;
+- **per-agent mappings** with exactly one registration method: `symlink`,
+  `config`, `marketplace` or `file`.
+
+Discovery is directory-first: where an agent supports configurable source
+roots, the whole directory is registered so newly added files are picked up
+without another sync. File-level config entries are only used where the
+agent's format has no directory option.
+
+### Per-agent overview
+
+| Agent | Config target | Mechanism |
+| :---- | :------------ | :-------- |
+| `oc` / `od` (OpenCode) | `skills` and `instructions` arrays in `~/.config/opencode/opencode.json` | Whole source directories; symlinks for agents/commands |
+| `cc` (Claude Code) | `extraKnownMarketplaces` / `enabledPlugins` in `~/.claude/settings.json` | Whole marketplace directories; skills/agents/commands via symlinks |
+| `cx` (Codex CLI) | `[[skills.config]]` in `~/.codex/config.toml` | One entry per `SKILL.md`, plus `~/.agents/skills/` mirror |
+| `gc` (Gemini CLI, deprecated) | `~/.gemini/skills/` | Symlink mirror |
+| `ag` (Antigravity IDE) | `~/.gemini/config/skills/` | Symlink mirror |
+| `agy` (Antigravity CLI) | `~/.gemini/antigravity-cli/skills/` | Symlink mirror |
+
+**Note:** `~/.agents/skills/` is an interoperability alias read by both
+Codex CLI and Gemini CLI. Syncing to this path covers both agents.
+
+### Manual refresh
+
+Resources added to the workspace *after* the container has started are not
+picked up until the next restart. To sync without restarting:
+
+```bash
+# Everything configured for on_boot
+sync-agent-resource.sh
+
+# Preview without touching files
+sync-agent-resource.sh --dry-run --verbose
+
+# Only one resource type / one agent
+sync-agent-resource.sh --resource skills --agent cc
+
+# Also sync commands and references
+sync-agent-resource.sh --all
+```
+
+### Adding a new agent
+
+Add an `[agents.<slug>]` block to `agent-resources.toml` with a `name` and
+one `[agents.<slug>.<type>]` block per resource type. Use `inherits` to reuse
+another agent's mappings (as `od` does for `oc`). No changes to the script or
+to per-agent entrypoint hooks are needed.
+
+See the [Agent Resource Registration Guide](agent-resources.md) for the full
+config reference, guarantees and troubleshooting.

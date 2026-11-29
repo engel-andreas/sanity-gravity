@@ -15,7 +15,13 @@ FROM ${BASE_IMAGE}
 # bundled helpers like rg relative to its own path) with a symlink onto the
 # global PATH, mirroring the official installer's layout. Runtime config and
 # auth still land in the user's own ~/.codex.
-ARG CODEX_VERSION=0.143.0
+#
+# The shared 05-sync-resources hook mirrors workspace skills into the CLI's
+# global skill directory (~/.agents/skills/) via symlinks and registers each
+# SKILL.md in ~/.codex/config.toml. This path is also an interoperability
+# alias read by Gemini CLI (gc). The per-agent hook only ensures the directory
+# exists; it owns no sync logic (see docs/agent-resources.md).
+ARG CODEX_VERSION=0.143.07
 RUN arch="$(dpkg --print-architecture)" && \
     case "$arch" in \
         amd64) target="x86_64-unknown-linux-musl"; slug="linux-x64" ;; \

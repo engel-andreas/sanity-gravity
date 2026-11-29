@@ -105,7 +105,14 @@ The base image (`sandbox/Dockerfile.base`) installs `supervisord` as the process
 3. Grants passwordless sudo
 4. Dynamically patches all supervisor configs to use the created username
 5. Starts D-Bus (if installed), cleans stale locks, regenerates SSH host keys
-6. Launches `supervisord` and traps `SIGTERM` for graceful shutdown
+6. Runs `/etc/entrypoint.d/*.sh` in order — `05-sync-resources.sh` first, so
+   workspace skills/agents/marketplaces are registered before the agent
+   specific `10-*` hooks create their config defaults
+7. Launches `supervisord` and traps `SIGTERM` for graceful shutdown
+
+The resource sync is one shared script baked into the base `rootfs`; agents
+only declare mappings in `/etc/agent-resources.toml`. See
+[Agent Resource Registration](agent-resources.md) for the full model.
 
 ## Desktop Menu Entries
 
@@ -136,15 +143,20 @@ The shipped `/etc/xdg/openbox/autostart` paints a solid background (a bare WM is
 
 ```
 sandbox/
-├── Dockerfile.base             # Layer 1: shared by every base (build context = sandbox/)
-└── rootfs/                     # Overlay copied into base image
+├── Dockerfile.base                  # Layer 1: shared by every base (build context = sandbox/)
+└── rootfs/                          # Overlay copied into base image
     ├── usr/local/bin/
-    │   └── entrypoint.sh       # PID 1 init script
+    │   ├── entrypoint.sh            # PID 1 init script
+    │   ├── gravity-cli              # In-container IDE management tool
+    │   └── sync-agent-resource.sh   # Registers workspace resources with agents
     ├── usr/local/lib/sanity-gravity/
-    │   └── install-browser.sh  # Browser recipe the desktop layers run
-    └── etc/supervisor/
-        ├── supervisord.conf    # Master config
-        └── conf.d/ssh.conf     # sshd program definition
+    │   └── install-browser.sh       # Browser recipe the desktop layers run
+    └── etc/
+        ├── agent-resources.toml     # Declarative resource registry
+        ├── entrypoint.d/            # Numbered boot hooks (05- sync, 10-* agents)
+        └── supervisor/
+            ├── supervisord.conf     # Master config
+            └── conf.d/ssh.conf      # sshd program definition
 
 plugins/                        # Manifest-driven extension point (PR #6)
 ├── base-images/
