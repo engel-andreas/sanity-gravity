@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import argparse
 
-from sanity_gravity.cli.registry import DEFAULT_TAG
+from sanity_gravity.core.registry import DEFAULT_TAG
 from sanity_gravity.verbs.build import build
 from sanity_gravity.verbs.check import check_prereqs
 from sanity_gravity.verbs.ide import ide_cmd
@@ -19,11 +19,11 @@ from sanity_gravity.verbs.proxy import (
     proxy_setup_cmd,
     proxy_status_cmd,
 )
+from sanity_gravity.verbs.pull import pull_cmd
 from sanity_gravity.verbs.shell import shell_cmd
 from sanity_gravity.verbs.snapshot import snapshot_cmd
 from sanity_gravity.verbs.status import list_variants, plugins_list, status
 from sanity_gravity.verbs.sync import sync_config_cmd
-from sanity_gravity.verbs.pull import pull
 from sanity_gravity.verbs.test_suite import test_suite
 from sanity_gravity.verbs.up import up
 from sanity_gravity.verbs.upgrade import upgrade
@@ -93,20 +93,11 @@ def build_parser():
     p_build = subparsers.add_parser("build", help="Build sandbox images")
     p_build.add_argument(
         "variant", nargs="*",
-        help="Tag to build, e.g. ag-xfce-kasm (default: all)",
+        help="Tag to build, e.g. ag-xfce-kasm or cc-none-ssh-debian (default: all)",
         default=["all"],
     )
     p_build.add_argument("--no-cache", action="store_true",
                          help="Do not use cache when building image")
-    p_build.add_argument("--base-image", default=None,
-                         help="Override the base OS layer (e.g. debian) for "
-                              "this build; the connector layer is built "
-                              "directly on it")
-    p_build.add_argument("--layer", choices=["base", "desktop", "agent", "connector"],
-                         help="Build only up to a specific layer (CI use)")
-    p_build.add_argument("--layer-target",
-                         help="Specific target within --layer "
-                              "(e.g. xfce, ag-xfce, debian, debian-ag-xfce)")
     p_build.add_argument("--list-intermediates", action="store_true",
                          help="List intermediate image names and exit")
     p_build.add_argument("--json", dest="json_output", action="store_true",
@@ -216,7 +207,7 @@ def build_parser():
         "--tag", default=None,
         help="Explicit version tag to pull (default: auto-detected from git)",
     )
-    p_pull.set_defaults(func=pull)
+    p_pull.set_defaults(func=pull_cmd)
 
     # open
     p_open = subparsers.add_parser("open", help="Open web interface")
@@ -278,18 +269,22 @@ def build_parser():
     p_ide.add_argument("--name", "-n", default="sanity-gravity",
                        help="Project name (default: sanity-gravity)")
     ide_subparsers = p_ide.add_subparsers(dest="ide_command", required=True)
+    # ``--name`` is accepted on both sides of the action word. argparse
+    # copies every subparser default over the parent's namespace, so a
+    # real default here would clobber ``ide -n X update`` back to
+    # sanity-gravity; SUPPRESS leaves the parent's value (or default).
 
     ide_update = ide_subparsers.add_parser(
-        "update", help="Update the IDE to the latest package version via apt",
+        "update", help="Download and verify the current IDE build, then install it",
     )
-    ide_update.add_argument("--name", "-n", default="sanity-gravity",
+    ide_update.add_argument("--name", "-n", default=argparse.SUPPRESS,
                             help="Project name")
     ide_update.set_defaults(func=ide_cmd, ide_command="update")
 
     ide_reinstall = ide_subparsers.add_parser(
-        "reinstall", help="Cleanly purge and reinstall the IDE to fix crashes",
+        "reinstall", help="Reinstall the IDE and clear its caches to fix crashes",
     )
-    ide_reinstall.add_argument("--name", "-n", default="sanity-gravity",
+    ide_reinstall.add_argument("--name", "-n", default=argparse.SUPPRESS,
                                help="Project name")
     ide_reinstall.set_defaults(func=ide_cmd, ide_command="reinstall")
 

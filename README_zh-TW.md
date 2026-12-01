@@ -42,10 +42,11 @@ Agentic coding 工具 — Antigravity、Claude Code、Codex — 在你放手讓�
 ## 系統需求
 
 * Docker & Docker Compose (v2.0+)
-* Python 3.7+
+* Python 3.11+
 * **已驗證環境**：Ubuntu (amd64/arm64)、macOS (Apple Silicon)、Windows (WSL2 + Docker Desktop)
 
 > **Windows / WSL2:** 首次使用請執行一次 `scripts/setup-wsl-crashdump-policy.ps1`,避免沙箱內的瀏覽器 / agent 崩潰時 WSL 寫出數 GB 的 crash dump。
+> **同時開多個沙箱:** 主機的 `fs.inotify.max_user_instances`(許多發行版預設只有 128)可能被耗盡,症狀是容器內的 Chrome、`dsh`、或 IDE 語言伺服器出現 `inotify_init() failed` / EMFILE 錯誤;要在主機(非容器內)執行 `sudo sysctl fs.inotify.max_user_instances=1024` 並在 `/etc/sysctl.d/` 下新增設定檔讓它永久生效。
 
 ## TL;DR
 
@@ -76,12 +77,12 @@ AI 代理會執行任意程式碼。一個意外的 `rm -rf /` 就足以讓你�
 | :-------------------- | :------------------------------------------------------------------------------------------------------- |
 | **主機絕對安全**      | 即使 AI 代理執行了 `rm -rf /` 或下載了惡意程式碼，只有沙箱會被摧毀。你的主機始終安然無恙。              |
 | **完整圖形桌面**      | Ubuntu 24.04 + XFCE4 + KasmVNC。代理能如同真人一般操作瀏覽器及 GUI 應用程式。                            |
-| **無頭 CLI 代理**     | 專為 Gemini CLI、Claude Code、OpenAI Codex 與 OpenCode 設計的最小化映像 — 無桌面負擔，僅需 SSH 即可運行。 |
-| **開箱即用**          | 預先安裝 Antigravity IDE、Google Chrome 與 Git 等關鍵套件。零等待立即開始。                               |
+| **無頭 CLI 代理**     | 專為 Gemini CLI、Claude Code、OpenAI Codex、OpenCode 與 DeepSeek Harness 設計的最小化映像 — 無桌面負擔，僅需 SSH 即可運行。 |
+| **開箱即用**          | 預先安裝 Antigravity IDE 與 Git；每個桌面版本另外內建瀏覽器（amd64 為 Google Chrome，arm64 為 Chromium）。零等待立即開始。 |
 | **無縫磁碟 I/O**     | 智慧 UID/GID 對應。Volume 掛載後不會產生 root 擁有權的檔案災難。                                        |
 | **多重實例**          | 平行建立各種隔離沙箱，未指定時系統自動分配連接埠，保證零衝突；也支援手動指定連接埠。                                                   |
 | **容器凍結快照**      | 將目前環境狀態（已安裝軟體、登入狀態）凍結為全新的映像檔分支。                                           |
-| **IDE 安全升級**      | 內建 `dpkg-divert` 防護層，防止 `apt upgrade` 破壞 Antigravity 或 Chrome。                               |
+| **可驗證的 IDE 更新** | `ide update` 會向 Google 取得當前的 Antigravity IDE 與 agy 組建，逐一比對 Google 公布的校驗碼後才替換既有安裝。   |
 | **SSH 代理穿透**      | 在容器內直接使用主機的 SSH 金鑰 — 完全不需要複製任何私鑰。                                              |
 | **多架構支援**        | 所有映像檔同時支援 `amd64` 與 `arm64`。                                                                  |
 
@@ -89,7 +90,7 @@ AI 代理會執行任意程式碼。一個意外的 `rm -rf /` 就足以讓你�
 
 ## 選擇你的沙箱
 
-每個映像檔由一個標籤描述：**`{base-image-}agent-desktop-connector`**。根據你的用途選擇。基底映像為選用，預設為 Ubuntu（其他基底會加上前綴，例如 `debian-ag-xfce-kasm`）：
+每個映像檔由一個標籤描述：**`{agent}-{desktop}-{connector}[-{base}]`**，base 為預設的 `ubuntu` 時省略（例如 `cc-none-ssh`；Debian 12 則是 `cc-none-ssh-debian`）。根據你的用途選擇：
 
 | 我想要...                       | 標籤             | 連線方式                   |
 | :------------------------------ | :--------------- | :------------------------- |
@@ -103,12 +104,19 @@ AI 代理會執行任意程式碼。一個意外的 `rm -rf /` 就足以讓你�
 | 搭配桌面使用 OpenAI Codex       | `cx-xfce-kasm`   | `https://localhost:8444`   |
 | 在終端機使用 OpenCode           | `oc-none-ssh`    | `ssh -p 2222 ...`         |
 | 搭配桌面使用 OpenCode           | `oc-xfce-kasm`   | `https://localhost:8444`   |
+| 用瀏覽器開啟 OpenCode Desktop   | `ocd-xfce-kasm` * | `https://localhost:8444`   |
+| 在終端機使用 DeepSeek Harness   | `dsh-none-ssh` *  | `ssh -p 2222 ...`         |
+| 搭配桌面使用 DeepSeek Harness   | `dsh-xfce-kasm` * | `https://localhost:8444`   |
+| 用 LXQt 桌面取代 XFCE           | `cc-lxqt-kasm` * | `https://localhost:8444`   |
+| 改用極簡桌面                    | `cc-openbox-kasm` * | `https://localhost:8444` |
+
+\* community tier：請用 `./sanity-cli build <tag>` 在本機建置；不會發佈到 GHCR，因此 `pull` 取不到。
 
 > **第一次使用？** 從 **`ag-xfce-kasm`** 開始 — 直接在瀏覽器中獲得完整的桌面體驗。
 
 > **注意：** `gc`（Gemini CLI）免費方案已於 2026-06-18 終止，現需付費 Gemini API key / Code Assist 授權。新使用者建議改用 **`agy`**（Antigravity CLI）—— Google 官方接替者，本專案已內建。
 
-共有 **94 個有效組合**（預設 Ubuntu 基底，加上每個標籤的 `debian-` 前綴變體）。完整矩陣、維度模型與約束規則請參考 [模組化標籤系統](docs/tags.md)。
+每個 base 有 **78 個有效組合，合計 156 個**。完整矩陣、維度模型與約束規則請參考 [模組化標籤系統](docs/tags.md)。
 
 想用的代理還沒內建？新增一個只需要 manifest 加 Dockerfile —— 請參考 [自帶 Agent 指南](docs/bring-your-own-agent.md)。
 
@@ -153,28 +161,28 @@ AI 代理會執行任意程式碼。一個意外的 `rm -rf /` 就足以讓你�
 
 ## 進階功能
 
-### IDE 維護與安全升級
+### IDE 維護
 
-Sanity-Gravity 內建嚴密的防護機制，能夠防止 `apt upgrade` 意外解除安裝 IDE 或瀏覽器。
+`ag` 以 Google 官方 tarball 安裝 Antigravity IDE，用版本號加 build id 釘死，並比對 Google 為該檔案公布的 sha256 後才安裝。自動更新已關閉，沙箱會停在建置當時的組建，直到你主動要求更新。Agent Manager 的後端是 agy，一支 IDE 原本會自行下載與更新的獨立 CLI；映像安裝釘版的 agy，比對 Google 公布的 sha512，並阻止 IDE 替換它。`ide update` 會同時更新 IDE 與 agy。
 
-- **宿主機端**：`sanity-cli` 管理容器的整體生命週期。維護指令會 **自動將最新版的防護腳本熱注入** 至目標容器，確保與舊版快照的向下相容性。
-- **容器內部**：`gravity-cli`（內建工具）透過 `dpkg-divert` 安全地管理 Antigravity IDE 與 Google Chrome，確保它們的 `--no-sandbox` 啟動特權不會被後續系統更新所抹除。
+- **宿主機端**：`sanity-cli` 管理容器的整體生命週期。維護指令會先 **自動將最新版的 `gravity-cli` 熱注入** 至目標容器，讓舊 checkout 建出的容器也能跑到當前的安裝流程。
+- **容器內部**：`gravity-cli` 向 Google 的更新服務查詢當前的 IDE 與 agy 組建、下載、逐一比對 Google 為該組建公布的校驗碼，然後換裝。這與映像建置時跑的是同一支腳本，所以沙箱 wrapper 與桌面項目只有一個來源。
 
 #### 從宿主機操作
 
 ```bash
-# 安全地將 IDE 更新至最新版本
+# 下載、驗證並安裝當前的 IDE 組建
 ./sanity-cli ide update --name sanity-gravity
 
-# 核彈級修復：完整清除並重新安裝以修復持續性崩潰
+# 同上，另外清掉跨版本殘留的 Electron 快取
 ./sanity-cli ide reinstall --name sanity-gravity
 ```
 
 #### 在容器內部操作
 
 ```bash
-sudo gravity-cli update-ide     # 等同 'ide update'
-sudo gravity-cli reinstall-ide  # 等同 'ide reinstall'
+sudo gravity-cli ide update
+sudo gravity-cli ide reinstall
 ```
 
 ### SSH 代理穿透
@@ -232,11 +240,12 @@ ssh -p 2222 $USER@localhost
 sanity-gravity/
 ├── sanity-cli                  # CLI 入口（Python 3，無外部相依）
 ├── sandbox/
-│   └── rootfs/                 # 共用覆疊層（entrypoint、gravity-cli、supervisor 設定）
-├── plugins/                    # 清單檔驅動的外掛（PR #6）
-│   ├── base-images/            #   ubuntu（預設）、debian
-│   ├── desktops/               #   xfce、none、cinnamon
-│   ├── agents/                 #   ag、agy、gc、cc、cx、oc、od
+│   ├── Dockerfile.base         # 所有基底映像共用的基底層：SSH + supervisord
+│   └── rootfs/                 # 共用覆疊層（entrypoint、supervisor 設定）
+├── plugins/                    # 清單驅動外掛
+│   ├── base-images/            #   ubuntu、debian
+│   ├── desktops/               #   xfce、lxqt、openbox、none
+│   ├── agents/                 #   ag（Antigravity）、agy（Antigravity CLI）、gc（Gemini CLI）、cc（Claude Code）、cx（OpenAI Codex）、oc（OpenCode）、ocd（OpenCode Desktop）、dsh（DeepSeek Harness）
 │   └── connectors/             #   kasm（KasmVNC）、vnc（TigerVNC）、ssh
 ├── config/                     # 動態產生的 docker-compose 檔（git-ignored）
 ├── tests/                      # Pytest 整合測試套件

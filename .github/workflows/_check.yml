@@ -35,11 +35,16 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Security Scan
-        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1  # v0.35.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
         with:
           image-ref: ghcr.io/${{ inputs.repo_lc }}-${{ matrix.image_tag }}:${{ inputs.tag }}-${{ inputs.arch }}
           format: 'table'
           exit-code: '1'
           ignore-unfixed: true
+          # Same scope as _build-and-verify.yml: the Antigravity IDE's
+          # vendor-bundled npm tree is fixed only by a newer IDE build
+          # (the version pin in plugins/agents/ag/Dockerfile), so it is
+          # skipped; OS packages and every other path stay in scope.
+          skip-dirs: 'usr/share/antigravity-ide/resources/app'
           vuln-type: 'os,library'
           severity: 'CRITICAL,HIGH'

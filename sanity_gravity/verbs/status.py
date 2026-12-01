@@ -1,9 +1,6 @@
 """``status`` / ``list`` / ``plugins list`` verbs: read-only inspection."""
 from __future__ import annotations
 
-import subprocess
-
-from sanity_gravity.cli.colors import Colors
 from sanity_gravity.cli.io import (
     print_error,
     print_header,
@@ -11,20 +8,20 @@ from sanity_gravity.cli.io import (
     print_plain,
     print_success,
     print_warning,
-    run_command,
 )
-from sanity_gravity.cli.registry import (
+from sanity_gravity.core.colors import Colors
+from sanity_gravity.core.proc import capture
+from sanity_gravity.core.registry import (
     AGENTS,
-    BASES,
     CONNECTORS,
     DEFAULT_TAG,
     DESKTOPS,
     OFFICIAL_TAGS,
-    VALID_TAGS,
+    VALID_TAG_VALUES,
     get_registry,
     tag_tier,
 )
-from sanity_gravity.domain.tags import DEFAULT_BASE_IMAGE
+from sanity_gravity.domain.errors import CommandError, SanityError
 from sanity_gravity.verbs.lifecycle import (
     get_active_projects,
     get_legacy_projects,
@@ -49,6 +46,7 @@ def status(args):
     if not projects_to_show and target_project == "sanity-gravity":
         print_info("No managed Sanity-Gravity instances found.")
 
+    failed = []
     for project in projects_to_show:
         print_header(f"Sandbox Status ({project})")
         try:
@@ -56,18 +54,21 @@ def status(args):
             # active containers via the project label, no compose file needed.
             # (Passing -f to a non-existent file silently returns empty,
             # which is the bug PR #6's modular config layout exposed.)
-            output = run_command(
-                ("docker", "compose", "-p", project, "ps", "-a"),
-                capture=True, check=False,
-            )
-            if output:
-                print_plain(output)
-            else:
-                print_info("  No containers running.")
-
-            print_plain("")
-        except (subprocess.CalledProcessError, SystemExit) as e:
+            output = capture(("docker", "compose", "-p", project, "ps", "-a"))
+        except CommandError as e:
+            # Deliberate per-project match: one broken project must not
+            # hide the status of the others. Failure is now typed, so
+            # "No containers running." can no longer be printed for a
+            # daemon that never answered.
             print_error(f"Failed to get status for {project}: {e}")
+            failed.append(project)
+            continue
+        if output:
+            print_plain(output)
+        else:
+            print_info("  No containers running.")
+
+        print_plain("")
 
     if target_project == "sanity-gravity":
         legacy_projects = get_legacy_projects()
@@ -82,6 +83,13 @@ def status(args):
                 f"{Colors.BOLD}Run 'sanity-cli upgrade' to detect and migrate "
                 f"them.{Colors.ENDC}"
             )
+
+    # Reported per project above; the exit must still say it failed.
+    if failed:
+        raise SanityError(
+            f"Failed to get status for {len(failed)} of "
+            f"{len(projects_to_show)} project(s): {', '.join(failed)}"
+        )
 
 
 def _tier_marker(tier: str) -> str:
@@ -105,18 +113,6 @@ def list_variants(args):
         return
 
     print_header("Dimension Matrix")
-
-    print_plain(f"\n  {Colors.BOLD}Base Images:{Colors.ENDC}")
-    for slug, info in BASES.items():
-        marker = _tier_marker(info.get("tier", "official"))
-        default_tag = (
-            f" {Colors.OKGREEN}(default){Colors.ENDC}"
-            if slug == DEFAULT_BASE_IMAGE else ""
-        )
-        print_plain(
-            f"    {Colors.OKCYAN}{slug}{Colors.ENDC} = "
-            f"{info['name']}{default_tag}{marker}"
-        )
 
     print_plain(f"\n  {Colors.BOLD}Agents:{Colors.ENDC}")
     for slug, info in AGENTS.items():
@@ -150,24 +146,28 @@ def list_variants(args):
         )
         print_plain(f"    {Colors.OKCYAN}{slug}{Colors.ENDC} = {info['name']}{gui_tag}")
 
+    print_plain(f"\n  {Colors.BOLD}Bases:{Colors.ENDC}")
+    for slug, m in get_registry().base_images.items():
+        default = f" {Colors.OKGREEN}(default){Colors.ENDC}" if m.is_default else ""
+        print_plain(
+            f"    {Colors.OKCYAN}{slug}{Colors.ENDC} = "
+            f"{m.name}{default}{_tier_marker(m.tier)}"
+        )
+
     print_plain(
         f"\n  {Colors.BOLD}Tag format:{Colors.ENDC} "
-        "{base-image-}agent-desktop-connector"
-    )
-    print_plain(
-        "    The default base image is elided from the tag "
-        f"(e.g. {DEFAULT_TAG}); other bases are prefixed "
-        "(e.g. debian-ag-xfce-kasm)."
+        "{agent}-{desktop}-{connector}[-{base}] (the default base is left out)"
     )
     print_plain(f"  {Colors.BOLD}Default:{Colors.ENDC} {DEFAULT_TAG}")
 
     print_plain(f"\n  {Colors.BOLD}All valid tags:{Colors.ENDC}")
-    for tag in VALID_TAGS:
+    for value in VALID_TAG_VALUES:
+        tag = str(value)
         marker = (
             f" {Colors.OKGREEN}(default){Colors.ENDC}"
             if tag == DEFAULT_TAG else ""
         )
-        marker += _tier_marker(tag_tier(tag))
+        marker += _tier_marker(tag_tier(value))
         print_plain(f"    {Colors.OKCYAN}{tag}{Colors.ENDC}{marker}")
 
 
@@ -190,10 +190,10 @@ def plugins_list(args):
     print_header("Registered Plugins")
 
     sections = (
-        ("Base Images", reg.base_images),
         ("Agents", reg.agents),
         ("Desktops", reg.desktops),
         ("Connectors", reg.connectors),
+        ("Base images", reg.base_images),
     )
     for label, bucket in sections:
         print_plain(f"\n  {Colors.BOLD}{label}:{Colors.ENDC}")
@@ -207,10 +207,5 @@ def plugins_list(args):
             )
             print_plain(line)
 
-    total = (
-        len(reg.base_images)
-        + len(reg.agents)
-        + len(reg.desktops)
-        + len(reg.connectors)
-    )
+    total = len(reg.all_manifests())
     print_success(f"{total} plugins registered")

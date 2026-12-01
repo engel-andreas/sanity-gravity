@@ -36,14 +36,14 @@ from collections.abc import Collection
 from pathlib import Path
 
 from sanity_gravity.domain.capability import CapabilityConflictError, solve
-from sanity_gravity.domain.tags import DEFAULT_BASE_IMAGE, Tag
+from sanity_gravity.domain.tags import DEFAULT_BASE, Tag
 from sanity_gravity.plugins.manifest import (
+    KIND_DIRS,
     TIERS,
     ManifestError,
     PluginManifest,
     load_manifest,
 )
-
 
 __all__ = ["PluginRegistry", "default_registry", "reset_default_registry"]
 
@@ -57,34 +57,35 @@ __all__ = ["PluginRegistry", "default_registry", "reset_default_registry"]
 _LOADED_HOOK_MODULES: set[str] = set()
 
 
-_VALID_KINDS: tuple[str, ...] = ("base-image", "agent", "desktop", "connector")
-_KIND_TO_PLURAL: dict[str, str] = {
-    "base-image": "base-images",
-    "agent": "agents",
-    "desktop": "desktops",
-    "connector": "connectors",
-}
+_VALID_KINDS: tuple[str, ...] = tuple(KIND_DIRS)
 
 
 class PluginRegistry:
-    """Four-keyed index of parsed plugin manifests.
+    """Kind-keyed index of parsed plugin manifests.
 
     Attributes
     ----------
-    base_images / agents / desktops / connectors:
+    agents / desktops / connectors / base_images:
         ``dict[slug -> PluginManifest]`` for that kind.
     root:
         Root of the plugin tree (e.g. ``plugins/``). Useful for callers
         that need to resolve relative manifest paths.
     """
 
-    __slots__ = ("base_images", "agents", "desktops", "connectors", "root", "_loaded_hook_modules")
+    __slots__ = (
+        "agents",
+        "desktops",
+        "connectors",
+        "base_images",
+        "root",
+        "_loaded_hook_modules",
+    )
 
     def __init__(self, root: Path | None = None) -> None:
-        self.base_images: dict[str, PluginManifest] = {}
         self.agents: dict[str, PluginManifest] = {}
         self.desktops: dict[str, PluginManifest] = {}
         self.connectors: dict[str, PluginManifest] = {}
+        self.base_images: dict[str, PluginManifest] = {}
         self.root = root
         # Synthetic dotted names of every hooks.py module this registry
         # has imported. ``reset_default_registry`` clears these from
@@ -94,8 +95,9 @@ class PluginRegistry:
     # -- construction ------------------------------------------------
 
     @classmethod
-    def from_dir(cls, root: str | Path) -> "PluginRegistry":
-        """Walk ``<root>/{agents,desktops,connectors}/<slug>/manifest.toml``.
+    def from_dir(cls, root: str | Path) -> PluginRegistry:
+        """Walk ``<root>/<kind-dir>/<slug>/manifest.toml`` for every
+        registered kind (agents, desktops, connectors, base-images).
 
         Each subdirectory missing a ``manifest.toml`` is silently skipped
         (it can host stale aux files mid-refactor); each *present* one is
@@ -103,8 +105,12 @@ class PluginRegistry:
         """
         r = Path(root)
         reg = cls(root=r)
+        # The registry is the one caller that knows the checkout root:
+        # it scans <checkout>/plugins, so every [build] path is bounded
+        # by the plugin tree's parent.
+        checkout_root = r.resolve().parent
         for kind in _VALID_KINDS:
-            kind_dir = r / _KIND_TO_PLURAL[kind]
+            kind_dir = r / KIND_DIRS[kind]
             if not kind_dir.is_dir():
                 continue
             for slug_dir in sorted(kind_dir.iterdir()):
@@ -113,7 +119,7 @@ class PluginRegistry:
                 manifest_path = slug_dir / "manifest.toml"
                 if not manifest_path.is_file():
                     continue
-                m = load_manifest(manifest_path)
+                m = load_manifest(manifest_path, repo_root=checkout_root)
                 if m.kind != kind:
                     raise ManifestError(
                         f"{manifest_path}: kind '{m.kind}' does not match "
@@ -136,7 +142,53 @@ class PluginRegistry:
                     mod_name = reg._load_hooks_module(kind, m.slug, hooks_path)
                     if mod_name is not None:
                         reg._loaded_hook_modules.append(mod_name)
+        reg._validate_defaults()
         return reg
+
+    # -- invariants --------------------------------------------------
+
+    #: Kinds whose slug the tag grammar may elide, each mapped to the
+    #: slug an elided segment means. Dimensions spelled out in full
+    #: (agent / desktop / connector) need no default and must not
+    #: declare one.
+    _ELIDABLE_KINDS: dict[str, str] = {"base-image": DEFAULT_BASE}
+
+    def _validate_defaults(self) -> None:
+        """Enforce the [plugin].default invariants across the loaded tree.
+
+        - At most one default per kind.
+        - A kind in :attr:`_ELIDABLE_KINDS` with at least one registered
+          plugin must mark exactly the slug the grammar elides as its
+          default: a tag without that segment means that slug, so the
+          official-tier rule on defaults then checks the plugin such
+          tags build on.
+        - Kinds always spelled out in a tag must not declare a default.
+
+        A kind with no plugins is not checked: the registry indexes
+        whatever tree it is given.
+        """
+        for kind in _VALID_KINDS:
+            bucket = self._bucket(kind)
+            defaults = [m.slug for m in bucket.values() if m.is_default]
+            if len(defaults) > 1:
+                raise ManifestError(
+                    f"kind '{kind}' declares {len(defaults)} defaults "
+                    f"({sorted(defaults)}); exactly one plugin may set "
+                    f"[plugin].default = true"
+                )
+            expected = self._ELIDABLE_KINDS.get(kind)
+            if expected is not None and bucket and defaults != [expected]:
+                raise ManifestError(
+                    f"kind '{kind}' must set [plugin].default = true on "
+                    f"'{expected}' and nowhere else, found {defaults}: a tag "
+                    f"without that segment means '{expected}' "
+                    f"(DEFAULT_BASE in sanity_gravity/domain/tags.py)"
+                )
+            if defaults and kind not in self._ELIDABLE_KINDS:
+                raise ManifestError(
+                    f"kind '{kind}' is always spelled out in a tag; "
+                    f"[plugin].default on '{defaults[0]}' is meaningless"
+                )
 
     @staticmethod
     def _load_hooks_module(kind: str, slug: str, hooks_path: Path) -> str | None:
@@ -179,14 +231,14 @@ class PluginRegistry:
     # -- accessors ---------------------------------------------------
 
     def _bucket(self, kind: str) -> dict[str, PluginManifest]:
-        if kind in ("base-image", "base_image", "base-images"):
-            return self.base_images
         if kind == "agent":
             return self.agents
         if kind == "desktop":
             return self.desktops
         if kind == "connector":
             return self.connectors
+        if kind == "base-image":
+            return self.base_images
         raise KeyError(f"unknown plugin kind: {kind!r}")
 
     def get(self, kind: str, slug: str) -> PluginManifest:
@@ -204,43 +256,49 @@ class PluginRegistry:
         return list(self._bucket(kind).keys())
 
     def all_manifests(self) -> list[PluginManifest]:
-        """Flat list of every registered manifest (base-images → agents → desktops → connectors)."""
+        """Flat list of every registered manifest, in ``_VALID_KINDS`` order."""
         return [
-            *self.base_images.values(),
-            *self.agents.values(),
-            *self.desktops.values(),
-            *self.connectors.values(),
+            m for kind in _VALID_KINDS for m in self._bucket(kind).values()
         ]
 
     # -- tag enumeration --------------------------------------------
 
     def tag_tier(self, tag: Tag) -> str:
-        """Most restrictive tier among the tag's plugins."""
-        manifests = [
+        """Most restrictive tier among the tag's four plugins.
+
+        One community or deprecated plugin taints the whole tag: a final
+        image embeds every layer, the base included, so CI/publish
+        eligibility follows the weakest component.
+        """
+        manifests = (
+            self.get("base-image", tag.base),
             self.get("agent", tag.agent),
             self.get("desktop", tag.desktop),
             self.get("connector", tag.connector),
-        ]
-        if tag.base_image in self.base_images:
-            manifests.append(self.get("base-image", tag.base_image))
+        )
         return max((m.tier for m in manifests), key=TIERS.index)
 
     def valid_tags(self, tiers: Collection[str] | None = None) -> list[Tag]:
-        """All combos that satisfy capabilities.
+        """Every ``(base, agent, desktop, connector)`` combo that satisfies
+        capabilities.
 
-        The default base (:data:`DEFAULT_BASE_IMAGE`) is always
-        enumerated even before any ``base-image`` plugin is registered;
-        registered non-default bases extend the matrix.
+        ``tiers`` restricts the result to tags whose :meth:`tag_tier` is
+        in the given set (e.g. ``("official",)`` for the CI/publish
+        matrix). The default ``None`` keeps every tier so tag parsing
+        and lifecycle verbs still resolve deprecated tags.
+
+        Base outermost, so each base's tags form one contiguous block,
+        and the default base first, so registering a base never reorders
+        the tags written without one. Within a block the legacy
+        ``generate_valid_tags`` ordering: agent, then desktop, then
+        connector. Each loop uses the registry's own (insertion) order.
         """
         out: list[Tag] = []
-        bases = [DEFAULT_BASE_IMAGE] + [
-            b for b in self.base_images if b != DEFAULT_BASE_IMAGE
-        ]
-        for b in bases:
+        for b in sorted(self.base_images, key=lambda slug: slug != DEFAULT_BASE):
             for a in self.agents:
                 for d in self.desktops:
                     for c in self.connectors:
-                        tag = Tag(agent=a, desktop=d, connector=c, base_image=b)
+                        tag = Tag(agent=a, desktop=d, connector=c, base=b)
                         try:
                             solve(tag, self)
                         except CapabilityConflictError:
@@ -260,7 +318,7 @@ def default_registry(root: str | Path | None = None) -> PluginRegistry:
     """Return a process-wide registry, lazily loaded from ``root``.
 
     Subsequent calls ignore ``root`` (the first call wins) so the CLI's
-    ``parse_tag``/``generate_valid_tags`` see a stable view.
+    ``resolve_tag``/``generate_valid_tags`` see a stable view.
     """
     global _DEFAULT
     if _DEFAULT is None:

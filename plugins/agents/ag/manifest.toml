@@ -6,7 +6,9 @@ api_version = "1"
 
 [capabilities]
 provides = ["ide"]
-requires = ["display"]
+# The Dockerfile names the IDE's runtime libraries for exactly these
+# distros.
+requires = ["display", "ubuntu:noble|debian:bookworm"]
 
 [build]
 dockerfile = "Dockerfile"
@@ -20,4 +22,5 @@ command = ["/usr/local/bin/gravity-cli", "ide"]
 inject = [
   "usr/local/bin/gravity-cli",
   "usr/local/bin/chrome-cleanup.sh",
+  "usr/local/etc/antigravity.conf",
 ]

@@ -1,13 +1,17 @@
 [plugin]
 slug = "debian"
-name = "debian (base)"
+name = "Debian 12 (bookworm)"
 kind = "base-image"
 api_version = "1"
-tier = "official"
+tier = "community"
 
 [capabilities]
-provides = []
-requires = []
+# The ${ID}:${VERSION_CODENAME} key the image reports.
+provides = ["debian:bookworm"]
 
 [build]
-dockerfile = "Dockerfile"
+# Same Dockerfile and context as the ubuntu base: the bases differ by the
+# pinned upstream image alone.
+dockerfile = "../../../sandbox/Dockerfile.base"
+context = "../../../sandbox"
+from = "debian:12-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc"

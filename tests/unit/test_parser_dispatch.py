@@ -6,34 +6,38 @@ similar) and the existing unit tests wouldn't catch it.
 """
 from __future__ import annotations
 
-import sys
-from pathlib import Path
+import argparse
 
 import pytest
 
-_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-sys.path.insert(0, str(_REPO_ROOT))
-
-from sanity_gravity.cli.parser import build_parser  # noqa: E402
-from sanity_gravity.verbs.build import build  # noqa: E402
-from sanity_gravity.verbs.check import check_prereqs  # noqa: E402
-from sanity_gravity.verbs.ide import ide_cmd  # noqa: E402
-from sanity_gravity.verbs.lifecycle import (  # noqa: E402
-    clean, down, restart, start, stop,
+from sanity_gravity.cli.parser import build_parser
+from sanity_gravity.verbs.build import build
+from sanity_gravity.verbs.check import check_prereqs
+from sanity_gravity.verbs.ide import ide_cmd
+from sanity_gravity.verbs.lifecycle import (
+    clean,
+    down,
+    restart,
+    start,
+    stop,
 )
-from sanity_gravity.verbs.open import open_cmd  # noqa: E402
-from sanity_gravity.verbs.proxy import (  # noqa: E402
-    proxy_remove_cmd, proxy_setup_cmd, proxy_status_cmd,
+from sanity_gravity.verbs.open import open_cmd
+from sanity_gravity.verbs.proxy import (
+    proxy_remove_cmd,
+    proxy_setup_cmd,
+    proxy_status_cmd,
 )
-from sanity_gravity.verbs.shell import shell_cmd  # noqa: E402
-from sanity_gravity.verbs.snapshot import snapshot_cmd  # noqa: E402
-from sanity_gravity.verbs.status import (  # noqa: E402
-    list_variants, plugins_list, status,
+from sanity_gravity.verbs.shell import shell_cmd
+from sanity_gravity.verbs.snapshot import snapshot_cmd
+from sanity_gravity.verbs.status import (
+    list_variants,
+    plugins_list,
+    status,
 )
-from sanity_gravity.verbs.sync import sync_config_cmd  # noqa: E402
-from sanity_gravity.verbs.test_suite import test_suite as _test_suite_verb  # noqa: E402
-from sanity_gravity.verbs.up import up  # noqa: E402
-from sanity_gravity.verbs.upgrade import upgrade  # noqa: E402
+from sanity_gravity.verbs.sync import sync_config_cmd
+from sanity_gravity.verbs.test_suite import test_suite as _test_suite_verb
+from sanity_gravity.verbs.up import up
+from sanity_gravity.verbs.upgrade import upgrade
 
 
 def _parse(*argv):
@@ -79,6 +83,51 @@ def test_ide_subcommands_set_distinct_ide_command():
     ``ide_command`` values via ``set_defaults``."""
     assert _parse("ide", "update").ide_command == "update"
     assert _parse("ide", "reinstall").ide_command == "reinstall"
+
+
+@pytest.mark.parametrize("action", ["update", "reinstall"])
+@pytest.mark.parametrize(
+    "argv,expected",
+    [
+        (["ide", "-n", "X", "{a}"], "X"),
+        (["ide", "--name", "X", "{a}"], "X"),
+        (["ide", "{a}", "-n", "X"], "X"),
+        (["ide", "{a}"], "sanity-gravity"),
+    ],
+)
+def test_ide_name_honored_on_either_side_of_action(action, argv, expected):
+    args = _parse(*(a.format(a=action) for a in argv))
+    assert args.name == expected
+
+
+def _nested(parser):
+    """Yield (parent, child) for every subparser edge in the tree."""
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            for child in action.choices.values():
+                yield parser, child
+                yield from _nested(child)
+
+
+def test_subparser_defaults_never_clobber_parent_options():
+    """argparse copies a subparser's defaults over whatever its parent
+    already parsed. Any option a parent and its subcommand both accept
+    must therefore default to SUPPRESS in the subcommand, or the
+    parent-position spelling is silently ignored."""
+    offenders = []
+    for parent, child in _nested(build_parser()):
+        parent_dests = {
+            a.dest for a in parent._actions
+            if a.option_strings and a.default is not argparse.SUPPRESS
+        }
+        for a in child._actions:
+            if a.dest in parent_dests and a.default is not argparse.SUPPRESS:
+                offenders.append(f"{child.prog}: {a.dest}")
+        offenders += [
+            f"{child.prog}: set_defaults({d})"
+            for d in child._defaults if d in parent_dests
+        ]
+    assert not offenders, offenders
 
 
 def test_dry_run_flag_lifted_to_top_level():

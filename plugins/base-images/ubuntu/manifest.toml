@@ -1,17 +1,19 @@
 [plugin]
 slug = "ubuntu"
-name = "ubuntu (base)"
+name = "Ubuntu 24.04"
 kind = "base-image"
 api_version = "1"
 tier = "official"
+default = true
 
 [capabilities]
-provides = []
-requires = []
+# The ${ID}:${VERSION_CODENAME} key the image reports.
+provides = ["ubuntu:noble"]
 
 [build]
-# The default base lives here (not in sandbox/) now that the base-image
-# dimension is manifest-driven. It still builds with ``sandbox/`` as its
-# context because ``COPY rootfs /`` pulls from the shared ``sandbox/rootfs``
-# tree — see hooks/build._build_context_for.
-dockerfile = "Dockerfile"
+# The sandbox tree is the context because the Dockerfile's COPY rootfs /
+# stages the entrypoint, supervisor configs and browser recipe every
+# layer above depends on.
+dockerfile = "../../../sandbox/Dockerfile.base"
+context = "../../../sandbox"
+from = "ubuntu:24.04@sha256:9c7f200c07e3d4a03e7249d2c16bf66a51120fb876aa2242cf31451412543289"

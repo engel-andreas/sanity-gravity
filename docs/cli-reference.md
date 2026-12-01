@@ -16,27 +16,25 @@ Verifies that Docker and Docker Compose (v2.0+) are installed and the Docker dae
 
 ### `build [tag...]`
 
-Build sandbox images. Defaults to building all 80 official tags.
+Build sandbox images. Defaults to building all 19 official tags.
 
 ```bash
 ./sanity-cli build              # Build all images
 ./sanity-cli build ag-xfce-kasm # Build a specific tag (and its intermediate layers)
-./sanity-cli build debian-cc-none-ssh  # Build a non-default base variant
 ./sanity-cli build cc-none-ssh gc-none-ssh  # Build multiple tags
 ```
 
 | Flag | Description |
 |:-----|:------------|
 | `--no-cache` | Disable Docker layer cache |
-| `--base-image <base>` | Override the base OS layer (e.g. `debian`); builds the connector layer directly on it |
-| `--layer {base,desktop,agent,connector}` | Build only up to a specific layer (CI use) |
-| `--layer-target <target>` | Target within `--layer` (e.g. `xfce`, `debian-ag-xfce`) |
 | `--list-intermediates` | Print intermediate image names and exit |
 | `--json` | Output in JSON format (with `--list-intermediates`) |
 
 ### `list`
 
 Print all valid tags and the dimension matrix.
+
+Tags on the default `ubuntu` base print in three segments (`cc-none-ssh`); tags on any other base carry it as a fourth, trailing segment (`cc-none-ssh-debian`).
 
 ```bash
 ./sanity-cli list               # Human-readable output
@@ -156,11 +154,11 @@ Open the web desktop (KasmVNC/noVNC) URL in the default browser.
 Remotely manage the Antigravity IDE inside a running container.
 
 ```bash
-./sanity-cli ide update --name sanity-gravity     # Safe upgrade via apt
-./sanity-cli ide reinstall --name sanity-gravity   # Full purge + reinstall
+./sanity-cli ide update --name sanity-gravity     # Download, verify, install the current IDE and agy builds
+./sanity-cli ide reinstall --name sanity-gravity   # Same, plus an Electron cache clear-out
 ```
 
-These commands auto-inject the latest `gravity-cli` protection script into the target container before execution.
+These commands auto-inject the latest `gravity-cli` into the target container before execution, so a container built from an older checkout still runs the current installer. Each tarball is checked against the checksum Google publishes for that build (sha256 for the IDE, sha512 for agy) before anything is replaced; restart the IDE afterwards to run the new build.
 
 ### `proxy <action>`
 

@@ -1,70 +1,60 @@
 """``open`` verb: open the running project's web interface in a browser."""
 from __future__ import annotations
 
-import subprocess
 import webbrowser
 
 from sanity_gravity.cli.io import (
-    print_error,
-    print_info,
     print_success,
     print_warning,
-    run_command,
 )
-from sanity_gravity.cli.registry import VALID_TAGS, parse_tag
-from sanity_gravity.verbs.lifecycle import get_active_projects
+from sanity_gravity.core.proc import try_run
+from sanity_gravity.domain.errors import SanityError
+from sanity_gravity.verbs.lifecycle import find_project_containers, get_active_projects
 
 
 def open_cmd(args):
     """Open the active project's web interface."""
     project_name = args.name
 
+    # Every failure raises: the dispatcher drops the return value, so
+    # report-and-return would exit 0.
     if project_name == "sanity-gravity":
         active = get_active_projects()
         if not active:
-            print_error("No active projects found.")
-            return
+            raise SanityError(
+                "No active projects found.",
+                hint="Use --name <project> to specify a project.",
+            )
         project_name = active[0]
 
-    target_variant = None
-    container_name = None
-    for v in VALID_TAGS:
-        cname = f"{project_name}-{v}-1"
-        try:
-            out = run_command(
-                ("docker", "inspect", "-f", "{{.State.Running}}", cname),
-                capture=True, check=False,
-            )
-            if out == "true":
-                target_variant = v
-                container_name = cname
-                break
-        except subprocess.CalledProcessError:
-            pass
-
-    if not container_name:
-        print_error(f"No running containers found for {project_name}.")
-        return
+    matches = find_project_containers(project_name)
+    if not matches:
+        raise SanityError(f"No running containers found for {project_name}.")
+    target_variant = matches[0]["service"]
+    target_tag = matches[0]["tag"]
 
     url = None
 
     def resolve_port(service, internal):
-        try:
-            out = run_command(
-                ("docker", "compose", "-p", project_name,
-                 "port", service, str(internal)),
-                capture=True, check=False,
+        res = try_run(
+            ("docker", "compose", "-p", project_name,
+             "port", service, str(internal)),
+        )
+        if not res.ok:
+            # The rc distinguishes "docker broke" from "nothing bound";
+            # the old except-CalledProcessError arm here was dead code
+            # (check=False never raised) so this warning never fired.
+            print_warning(
+                f"Could not resolve {service}:{internal} port "
+                f"({res.stderr or f'exit {res.returncode}'})"
             )
-            if ":" in out:
-                return out.split(":")[-1]
-        except subprocess.CalledProcessError as e:
-            print_warning(f"Could not resolve {service}:{internal} port ({e})")
+            return None
+        if ":" in res.stdout:
+            return res.stdout.split(":")[-1]
         return None
 
-    try:
-        _, _, _, connector = parse_tag(target_variant)
-    except ValueError:
-        connector = None
+    # Discovery already parsed the service label; read the value.
+    connector = target_tag.connector
 
     if connector == "kasm":
         port = resolve_port(target_variant, "8444")
@@ -75,11 +65,12 @@ def open_cmd(args):
         if port:
             url = f"http://localhost:{port}/vnc.html"
     elif connector == "ssh":
-        print_warning(f"Variant '{target_variant}' has no web interface (SSH only).")
-        return
+        raise SanityError(
+            f"Variant '{target_variant}' has no web interface (SSH only).",
+            hint=f"Use ./sanity-cli shell -n {project_name} instead.",
+        )
 
-    if url:
-        print_success(f"Opening {url} ...")
-        webbrowser.open(url)
-    else:
-        print_error("Could not resolve accessible URL.")
+    if not url:
+        raise SanityError("Could not resolve accessible URL.")
+    print_success(f"Opening {url} ...")
+    webbrowser.open(url)

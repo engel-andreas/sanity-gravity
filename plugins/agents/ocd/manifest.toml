@@ -1,0 +1,14 @@
+[plugin]
+slug = "ocd"
+name = "opencode-desktop"
+kind = "agent"
+api_version = "1"
+tier = "community"
+
+[capabilities]
+provides = []
+# The Dockerfile names libasound2 for exactly these distros.
+requires = ["display", "ubuntu:noble|debian:bookworm"]
+
+[build]
+dockerfile = "Dockerfile"

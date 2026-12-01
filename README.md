@@ -42,10 +42,11 @@ Let the agent go full YOLO. The blast radius stops at the container wall.
 ## Prerequisites
 
 * Docker & Docker Compose (v2.0+)
-* Python 3.7+
+* Python 3.11+
 * **Tested on**: Ubuntu (amd64/arm64), macOS (Apple Silicon), Windows (WSL2 + Docker Desktop)
 
 > **Windows / WSL2:** run `scripts/setup-wsl-crashdump-policy.ps1` once to stop WSL from writing gigabyte crash dumps when a sandboxed browser/agent segfaults.
+> **Running multiple sandboxes:** the host's `fs.inotify.max_user_instances` (often 128 by default) can run out when several sandboxes are up at once, surfacing as `inotify_init() failed` / EMFILE errors in Chrome, `dsh`, or IDE language servers inside the containers; fix it on the host with `sudo sysctl fs.inotify.max_user_instances=1024` and persist it via a file under `/etc/sysctl.d/`.
 
 ## TL;DR
 
@@ -76,12 +77,12 @@ AI agents run arbitrary code. One rogue `rm -rf /` and your host is toast. Sanit
 | :----------------------------- | :---------------------------------------------------------------------------------------------------------------- |
 | **Host Isolation**             | Even if an agent runs `rm -rf /` or downloads malware, only the sandbox is destroyed. Your host stays untouched.  |
 | **Full GUI Desktop**           | Ubuntu 24.04 + XFCE4 + KasmVNC. Agents operate browsers and GUI apps just like a human would.                    |
-| **Headless CLI Agents**        | Minimal images for Gemini CLI, Claude Code, OpenAI Codex, and OpenCode - no desktop overhead, just SSH.           |
-| **Out-of-the-Box**             | Pre-installed with Antigravity IDE, Google Chrome, and Git. Zero setup time.                                      |
+| **Headless CLI Agents**        | Minimal images for Gemini CLI, Claude Code, OpenAI Codex, OpenCode, and DeepSeek Harness - no desktop overhead, just SSH.           |
+| **Out-of-the-Box**             | Pre-installed with Antigravity IDE and Git; every desktop variant also ships a browser (Chrome on amd64, Chromium on arm64). Zero setup time. |
 | **Seamless Disk I/O**          | Smart UID/GID mapping. No root-owned file disasters after host volume mounts.                                     |
 | **Multi-Instance**             | Parallel isolated sandboxes. Host ports are auto-allocated when unspecified (zero conflicts), or can be set manually. |
 | **Container Snapshots**        | Freeze your configured environment (installed software, active logins) into a new image branch.                   |
-| **IDE Safe Upgrade**           | Built-in `dpkg-divert` protection prevents `apt upgrade` from breaking Antigravity or Chrome.                     |
+| **Verified IDE Updates**       | `ide update` fetches the current Antigravity IDE and agy builds from Google and checks each against the checksum Google publishes before replacing the installed one. |
 | **SSH Agent Proxy**            | Use host SSH keys inside containers — no private key copying required.                                            |
 | **Multi-Arch**                 | All images support both `amd64` and `arm64`.                                                                      |
 
@@ -89,7 +90,7 @@ AI agents run arbitrary code. One rogue `rm -rf /` and your host is toast. Sanit
 
 ## Choose Your Sandbox
 
-Every image is described by a tag: **`{base-image-}agent-desktop-connector`**. Pick one that matches your use case. The base image is optional and defaults to Ubuntu; other bases are prefixed (e.g. `debian-ag-xfce-kasm`):
+Every image is described by a tag: **`{agent}-{desktop}-{connector}[-{base}]`**, where the base is left out for the default `ubuntu` (e.g. `cc-none-ssh`, or `cc-none-ssh-debian` on Debian 12). Pick one that matches your use case:
 
 | I want to...                     | Tag              | Connect via                |
 | :------------------------------- | :--------------- | :------------------------- |
@@ -103,13 +104,19 @@ Every image is described by a tag: **`{base-image-}agent-desktop-connector`**. P
 | Use OpenAI Codex with a desktop  | `cx-xfce-kasm`   | `https://localhost:8444`   |
 | Use OpenCode in a terminal       | `oc-none-ssh`    | `ssh -p 2222 ...`         |
 | Use OpenCode with a desktop      | `oc-xfce-kasm`   | `https://localhost:8444`   |
-| Use OpenCode Desktop in browser  | `od-xfce-kasm`   | `https://localhost:8444`   |
+| Use OpenCode Desktop in browser  | `ocd-xfce-kasm` * | `https://localhost:8444`   |
+| Use DeepSeek Harness in a terminal | `dsh-none-ssh` * | `ssh -p 2222 ...`         |
+| Use DeepSeek Harness with a desktop | `dsh-xfce-kasm` * | `https://localhost:8444` |
+| Swap XFCE for the LXQt desktop   | `cc-lxqt-kasm` * | `https://localhost:8444`   |
+| Use a minimal desktop instead    | `cc-openbox-kasm` * | `https://localhost:8444` |
+
+\* Community tier: build locally with `./sanity-cli build <tag>`; not published to GHCR, so `pull` has nothing to fetch.
 
 > **First time?** Start with **`ag-xfce-kasm`** — it gives you the full desktop experience via your browser.
 
 > **Heads-up:** `gc` (Gemini CLI) lost its free tier on 2026-06-18 and now requires a paid Gemini API key / Code Assist license. New users should prefer **`agy`** (Antigravity CLI), Google's official successor — already shipped here.
 
-There are **94 valid combinations** in total (default Ubuntu base, plus a `debian-`-prefixed variant of every tag). See [Modular Tag System](docs/tags.md) for the full matrix, dimension model, and constraint rules.
+There are **78 valid combinations per base, 156 in total**. See [Modular Tag System](docs/tags.md) for the full matrix, dimension model, and constraint rules.
 
 Missing your favorite agent? Adding one takes a manifest plus a Dockerfile - see [Bring Your Own Agent](docs/bring-your-own-agent.md).
 
@@ -156,28 +163,28 @@ Full reference with all flags and environment variables: [CLI Reference](docs/cl
 
 ## Advanced Features
 
-### IDE Management & Safe Upgrade
+### IDE Management
 
-Sanity-Gravity provides a robust defense mechanism against accidental IDE or browser uninstallation caused by `apt upgrade`.
+`ag` installs the Antigravity IDE from Google's official tarball, pinned by version and build id and verified against the sha256 Google publishes for it. Auto-update is off, so a sandbox stays on the build it was built with until you ask for another one. The Agent Manager's backend is agy, a separate CLI the IDE would otherwise download and update on its own; the image installs a pinned agy, verified against the sha512 Google publishes, and keeps the IDE from replacing it. `ide update` moves the IDE and agy together.
 
-- **Host side**: `sanity-cli` manages container lifecycles. Maintenance commands **auto-inject the latest protection script** into the target container, ensuring backward compatibility with legacy snapshots.
-- **Container side**: `gravity-cli` (built-in) safely manages Antigravity IDE and Google Chrome via `dpkg-divert`, guaranteeing their `--no-sandbox` privilege protections survive system updates.
+- **Host side**: `sanity-cli` manages container lifecycles. Maintenance commands **auto-inject the latest `gravity-cli`** into the target container first, so a container built from an older checkout still runs the current installer.
+- **Container side**: `gravity-cli` asks Google's updaters which IDE and agy builds are current, downloads them, checks each against the checksum Google publishes for that build, and swaps them in. It is the same script the image build runs, so the sandbox wrapper and the desktop entries have one source.
 
 #### From the Host
 
 ```bash
-# Safely update IDE to the latest package version
+# Download, verify and install the current IDE build
 ./sanity-cli ide update --name sanity-gravity
 
-# Nuclear option: full wipe + clean reinstall to fix persistent crashes
+# Same, plus a clear-out of the Electron caches that outlive a version change
 ./sanity-cli ide reinstall --name sanity-gravity
 ```
 
 #### Inside the Container
 
 ```bash
-sudo gravity-cli update-ide     # Equivalent to 'ide update'
-sudo gravity-cli reinstall-ide  # Equivalent to 'ide reinstall'
+sudo gravity-cli ide update
+sudo gravity-cli ide reinstall
 ```
 
 ### SSH Agent Proxy
@@ -235,11 +242,12 @@ ssh -p 2222 $USER@localhost
 sanity-gravity/
 ├── sanity-cli                  # CLI entry point (Python 3, no external deps)
 ├── sandbox/
-│   └── rootfs/                 # Shared overlay (entrypoint, gravity-cli, supervisor configs)
-├── plugins/                    # Manifest-driven plugins (PR #6)
-│   ├── base-images/            #   ubuntu (default), debian
-│   ├── desktops/               #   xfce, none, cinnamon
-│   ├── agents/                 #   ag, agy, gc, cc, cx, oc, od
+│   ├── Dockerfile.base         # Base layer shared by every base image: SSH + supervisord
+│   └── rootfs/                 # Shared overlay (entrypoint, supervisor configs)
+├── plugins/                    # Manifest-driven plugins
+│   ├── base-images/            #   ubuntu, debian
+│   ├── desktops/               #   xfce, lxqt, openbox, none
+│   ├── agents/                 #   ag (Antigravity), agy (Antigravity CLI), gc (Gemini CLI), cc (Claude Code), cx (OpenAI Codex), oc (OpenCode), ocd (OpenCode Desktop), dsh (DeepSeek Harness)
 │   └── connectors/             #   kasm (KasmVNC), vnc (TigerVNC), ssh
 ├── config/                     # Runtime-generated docker-compose files (git-ignored)
 ├── tests/                      # Pytest integration suite

@@ -42,10 +42,11 @@ Agentic なコーディングツール — Antigravity、Claude Code、Codex —
 ## 前提条件
 
 * Docker & Docker Compose (v2.0+)
-* Python 3.7+
+* Python 3.11+
 * **検証済み環境**: Ubuntu (amd64/arm64)、macOS (Apple Silicon)、Windows (WSL2 + Docker Desktop)
 
 > **Windows / WSL2:** サンドボックス内のブラウザ / エージェントがクラッシュした際に WSL が数 GB のクラッシュダンプを書き出すのを防ぐため、初回に一度 `scripts/setup-wsl-crashdump-policy.ps1` を実行してください。
+> **サンドボックスを複数同時起動する場合:** ホストの `fs.inotify.max_user_instances`(多くのディストリビューションではデフォルト 128)が枯渇し、コンテナ内の Chrome や `dsh`、IDE の言語サーバーで `inotify_init() failed` / EMFILE エラーが出ることがある。ホスト側(コンテナ内ではない)で `sudo sysctl fs.inotify.max_user_instances=1024` を実行し、`/etc/sysctl.d/` 以下に設定ファイルを置いて永続化すること。
 
 ## TL;DR
 
@@ -76,12 +77,12 @@ AI エージェントは任意のコードを実行します。たった一度�
 | :------------------------------- | :------------------------------------------------------------------------------------------------------------ |
 | **ホスト絶対安全**               | エージェントが `rm -rf /` を実行してもマルウェアをダウンロードしても、壊れるのはサンドボックスだけです。       |
 | **フル GUI デスクトップ**        | Ubuntu 24.04 + XFCE4 + KasmVNC。エージェントが人間のようにブラウザや GUI アプリを操作できます。               |
-| **ヘッドレス CLI エージェント**  | Gemini CLI、Claude Code、OpenAI Codex、OpenCode 向けの最小イメージ — デスクトップ不要、SSH のみで動作。         |
-| **すぐに使える**                 | Antigravity IDE、Google Chrome、Git が事前インストール済み。待ち時間ゼロで即座に開始。                         |
+| **ヘッドレス CLI エージェント**  | Gemini CLI、Claude Code、OpenAI Codex、OpenCode、DeepSeek Harness 向けの最小イメージ — デスクトップ不要、SSH のみで動作。         |
+| **すぐに使える**                 | Antigravity IDE と Git が事前インストール済み。デスクトップ版にはブラウザ（amd64 は Google Chrome、arm64 は Chromium）も同梱。待ち時間ゼロで即座に開始。 |
 | **シームレスなディスク I/O**     | スマートな UID/GID マッピング。ボリュームマウント後にファイルが root 所有になるトラブルを完全回避。            |
 | **マルチインスタンス**           | 隔離されたサンドボックスを並列実行。ポートは未指定時に自動割り当て（競合ゼロ）、手動指定も可能。              |
 | **コンテナスナップショット**     | 環境の状態（インストール済みソフトウェア、ログイン状態）をイメージとして凍結。                                |
-| **IDE 安全アップグレード**       | 内蔵の `dpkg-divert` 保護により、`apt upgrade` が Antigravity や Chrome を破壊するのを防止。                   |
+| **検証付き IDE 更新**            | `ide update` は現在の Antigravity IDE と agy のビルドを Google から取得し、それぞれ Google が公開するチェックサムと照合してから置き換えます。 |
 | **SSH エージェントプロキシ**     | ホストの SSH 鍵をコンテナ内で直接使用 — 秘密鍵のコピー不要。                                                  |
 | **マルチアーキテクチャ**         | すべてのイメージが `amd64` と `arm64` の両方に対応。                                                           |
 
@@ -89,7 +90,7 @@ AI エージェントは任意のコードを実行します。たった一度�
 
 ## サンドボックスを選ぶ
 
-各イメージはタグで表されます: **`{base-image-}agent-desktop-connector`**。用途に合わせて選択してください。ベースイメージは省略可能で、既定は Ubuntu（他ベースはプレフィックス付き、例: `debian-ag-xfce-kasm`）:
+各イメージはタグで表されます: **`{agent}-{desktop}-{connector}[-{base}]`**。base がデフォルトの `ubuntu` のときは省略します（例: `cc-none-ssh`、Debian 12 なら `cc-none-ssh-debian`）。用途に合わせて選択してください:
 
 | やりたいこと                      | タグ             | 接続方法                   |
 | :-------------------------------- | :--------------- | :------------------------- |
@@ -103,12 +104,19 @@ AI エージェントは任意のコードを実行します。たった一度�
 | デスクトップ付きで OpenAI Codex   | `cx-xfce-kasm`   | `https://localhost:8444`   |
 | ターミナルで OpenCode を使う      | `oc-none-ssh`    | `ssh -p 2222 ...`         |
 | デスクトップ付きで OpenCode       | `oc-xfce-kasm`   | `https://localhost:8444`   |
+| ブラウザで OpenCode Desktop       | `ocd-xfce-kasm` * | `https://localhost:8444`   |
+| ターミナルで DeepSeek Harness を使う | `dsh-none-ssh` * | `ssh -p 2222 ...`         |
+| デスクトップ付きで DeepSeek Harness | `dsh-xfce-kasm` * | `https://localhost:8444`   |
+| XFCE の代わりに LXQt デスクトップ | `cc-lxqt-kasm` * | `https://localhost:8444`   |
+| 最小構成のデスクトップを使う      | `cc-openbox-kasm` * | `https://localhost:8444` |
+
+\* community tier：`./sanity-cli build <tag>` でローカルにビルドしてください。GHCR には公開されないため `pull` では取得できません。
 
 > **初めての方は** **`ag-xfce-kasm`** から始めましょう — ブラウザで完全なデスクトップ体験が得られます。
 
 > **注意:** `gc`（Gemini CLI）は 2026-06-18 に無料枠が終了し、有料の Gemini API キー / Code Assist ライセンスが必要になりました。新規ユーザーは Google 公式の後継である **`agy`**（Antigravity CLI、本プロジェクトに同梱済み）を推奨します。
 
-合計 **94 の有効な組み合わせ** があります（既定の Ubuntu ベースに加え、全タグの `debian-` プレフィックス版）。完全なマトリックス、次元モデル、制約ルールについては [モジュラータグシステム](docs/tags.md) をご参照ください。
+base ごとに **78、合計 156 の有効な組み合わせ** があります。完全なマトリックス、次元モデル、制約ルールについては [モジュラータグシステム](docs/tags.md) をご参照ください。
 
 使いたいエージェントが未搭載でも、manifest と Dockerfile の 2 ファイルで追加できます — [Bring Your Own Agent ガイド](docs/bring-your-own-agent.md) をご参照ください。
 
@@ -153,28 +161,28 @@ AI エージェントは任意のコードを実行します。たった一度�
 
 ## 高度な機能
 
-### IDE のメンテナンスと安全なアップグレード
+### IDE のメンテナンス
 
-Sanity-Gravity には、`apt upgrade` による IDE やブラウザの予期せぬアンインストールを防ぐ堅牢な保護機構が組み込まれています。
+`ag` は Antigravity IDE を Google 公式の tarball からインストールし、バージョンと build id で固定した上で、Google がその成果物に対して公開している sha256 と照合します。自動更新は無効なので、サンドボックスは明示的に更新を要求するまでビルド時のビルドに留まります。Agent Manager のバックエンドは agy という独立した CLI で、本来は IDE が自分でダウンロードし更新します。イメージは固定した agy を Google が公開している sha512 と照合してインストールし、IDE による置き換えを防ぎます。`ide update` は IDE と agy をまとめて更新します。
 
-- **ホスト側**: `sanity-cli` がコンテナのライフサイクル全体を管理。メンテナンスコマンドは**最新の保護スクリプトをターゲットコンテナに自動注入**し、過去のスナップショットとの後方互換性を維持します。
-- **コンテナ内部**: `gravity-cli`（組み込みツール）が `dpkg-divert` を通じて Antigravity IDE と Google Chrome を管理し、`--no-sandbox` 起動権限がシステム更新で消されるのを確実に防ぎます。
+- **ホスト側**: `sanity-cli` がコンテナのライフサイクル全体を管理。メンテナンスコマンドはまず**最新の `gravity-cli` をターゲットコンテナに自動注入**するので、古い checkout から作られたコンテナでも現在のインストーラが動きます。
+- **コンテナ内部**: `gravity-cli` が Google の更新サービスに現在の IDE と agy のビルドを問い合わせ、ダウンロードし、それぞれ Google が公開するチェックサムと照合してから入れ替えます。イメージのビルドが実行するのと同じスクリプトなので、サンドボックスの wrapper とデスクトップエントリの出所は一つです。
 
 #### ホストから操作
 
 ```bash
-# IDE を最新バージョンに安全に更新
+# 現在の IDE ビルドをダウンロード・検証してインストール
 ./sanity-cli ide update --name sanity-gravity
 
-# 最終手段: 完全消去＋クリーンインストールで持続的なクラッシュを修復
+# 同上に加えて、バージョン変更後も残る Electron キャッシュを削除
 ./sanity-cli ide reinstall --name sanity-gravity
 ```
 
 #### コンテナ内部から操作
 
 ```bash
-sudo gravity-cli update-ide     # 'ide update' と同等
-sudo gravity-cli reinstall-ide  # 'ide reinstall' と同等
+sudo gravity-cli ide update
+sudo gravity-cli ide reinstall
 ```
 
 ### SSH エージェントプロキシ
@@ -232,11 +240,12 @@ ssh -p 2222 $USER@localhost
 sanity-gravity/
 ├── sanity-cli                  # CLI エントリーポイント（Python 3、外部依存なし）
 ├── sandbox/
-│   └── rootfs/                 # 共有オーバーレイ（entrypoint、gravity-cli、supervisor 設定）
-├── plugins/                    # マニフェスト駆動プラグイン（PR #6）
-│   ├── base-images/            #   ubuntu（デフォルト）、debian
-│   ├── desktops/               #   xfce、none、cinnamon
-│   ├── agents/                 #   ag、agy、gc、cc、cx、oc、od
+│   ├── Dockerfile.base         # 全ベースイメージ共通のベースレイヤー: SSH + supervisord
+│   └── rootfs/                 # 共有オーバーレイ（entrypoint、supervisor 設定）
+├── plugins/                    # マニフェスト駆動プラグイン
+│   ├── base-images/            #   ubuntu、debian
+│   ├── desktops/               #   xfce、lxqt、openbox、none
+│   ├── agents/                 #   ag（Antigravity）、agy（Antigravity CLI）、gc（Gemini CLI）、cc（Claude Code）、cx（OpenAI Codex）、oc（OpenCode）、ocd（OpenCode Desktop）、dsh（DeepSeek Harness）
 │   └── connectors/             #   kasm（KasmVNC）、vnc（TigerVNC）、ssh
 ├── config/                     # 動的生成される docker-compose ファイル（git-ignored）
 ├── tests/                      # Pytest 統合テストスイート

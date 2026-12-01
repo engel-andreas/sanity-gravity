@@ -1,8 +1,10 @@
-# Pinned: debian:12 (bookworm 12.15) as of 2026-08-05
-# Multi-arch manifest list digest so amd64/arm64 builds resolve the
-# correct platform image. Default is unused unless building directly;
-# the CLI always passes --build-arg BASE_IMAGE=<parent>.
-ARG BASE_IMAGE=debian:12@sha256:813017f3d62be4b5891a7acca6a01bdcd4b8513daa81b1ab99d3a50385b26931
+# The upstream image is pinned per base plugin in
+# plugins/base-images/<slug>/manifest.toml ([build].from); the planner
+# always passes it through the same --build-arg BASE_IMAGE every other
+# layer uses, so there is deliberately no default here - a bare
+# `docker build` without --build-arg must fail loudly rather than
+# silently pick a distro.
+ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
 
 ENV DEBIAN_FRONTEND=noninteractive

@@ -19,17 +19,15 @@ from __future__ import annotations
 
 import argparse
 import json
-import sys
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-sys.path.insert(0, str(_REPO_ROOT))
+from sanity_gravity.domain.tags import DEFAULT_BASE, Tag
+from sanity_gravity.plugins.registry import PluginRegistry
 
-from sanity_gravity.domain.tags import Tag  # noqa: E402
-from sanity_gravity.plugins.registry import PluginRegistry  # noqa: E402
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 
 def _write_manifest(
@@ -54,9 +52,27 @@ def _write_manifest(
     (slug_dir / "Dockerfile").write_text("FROM scratch\n")
 
 
+def _write_base(plugins: Path, slug: str, tier: str = "official") -> None:
+    """A base-image plugin; the default base is the grammar's, so a
+    three-segment tag resolves against the tree."""
+    default = "default = true\n" if slug == DEFAULT_BASE else ""
+    slug_dir = plugins / "base-images" / slug
+    slug_dir.mkdir(parents=True)
+    (slug_dir / "manifest.toml").write_text(
+        f'[plugin]\nslug = "{slug}"\nname = "{slug}"\nkind = "base-image"\n'
+        f'api_version = "1"\ntier = "{tier}"\n{default}'
+        f'[build]\ndockerfile = "Dockerfile"\n'
+        f'from = "{slug}:1@sha256:{"0" * 64}"\n'
+    )
+    (slug_dir / "Dockerfile").write_text("FROM scratch\n")
+
+
 @pytest.fixture
 def tiered_registry(tmp_path) -> PluginRegistry:
-    """Two agents (official + deprecated), one community connector."""
+    """Two agents (official + deprecated), one community connector, and
+    a community base beside the default one."""
+    _write_base(tmp_path, DEFAULT_BASE)
+    _write_base(tmp_path, "cb", tier="community")
     _write_manifest(tmp_path / "agents" / "aa", "aa", "agent")
     _write_manifest(tmp_path / "agents" / "dd", "dd", "agent", tier="deprecated")
     _write_manifest(tmp_path / "desktops" / "none", "none", "desktop")
@@ -83,8 +99,12 @@ class TestTagTier:
         assert tiered_registry.tag_tier(Tag("aa", "none", "co")) == "community"
 
     def test_deprecated_outranks_community(self, tiered_registry):
-        """The most restrictive tier across the three plugins wins."""
+        """The most restrictive tier across the plugins wins."""
         assert tiered_registry.tag_tier(Tag("dd", "none", "co")) == "deprecated"
+
+    def test_community_base_taints_the_tag(self, tiered_registry):
+        """The base is in every image, so it counts like any other plugin."""
+        assert tiered_registry.tag_tier(Tag("aa", "none", "ssh", "cb")) == "community"
 
 
 # ---------------------------------------------------------------------------
@@ -99,6 +119,15 @@ class TestValidTagsTierFilter:
         tags = tiered_registry.valid_tags()
         assert Tag("dd", "none", "ssh") in tags
         assert Tag("aa", "none", "co") in tags
+        assert Tag("aa", "none", "ssh", "cb") in tags
+
+    def test_the_default_base_tags_lead_as_one_block(self, tiered_registry):
+        """'cb' is listed before the default base, yet the default's tags
+        lead: adding a base never reorders the tags users already write."""
+        bases = [t.base for t in tiered_registry.valid_tags()]
+        n = bases.count(DEFAULT_BASE)
+        assert 0 < n < len(bases)
+        assert bases == [DEFAULT_BASE] * n + ["cb"] * (len(bases) - n)
 
     def test_official_filter_excludes_community_and_deprecated(
         self, tiered_registry
@@ -120,29 +149,39 @@ class TestValidTagsTierFilter:
 
 class TestCliEnumeration:
     def test_official_tags_subset_of_valid_tags(self):
-        from sanity_gravity.cli.registry import OFFICIAL_TAGS, VALID_TAGS
+        from sanity_gravity.core.registry import OFFICIAL_TAGS, VALID_TAGS
 
         assert set(OFFICIAL_TAGS) <= set(VALID_TAGS)
 
     def test_gc_tags_left_the_matrix_but_stay_valid(self):
-        """gc (Gemini CLI) is deprecated: its tags leave the CI/publish
-        matrix while remaining parseable for lifecycle."""
-        from sanity_gravity.cli.registry import (
+        """gc (Gemini CLI) is deprecated: every gc-* tag leaves the
+        CI/publish matrix while remaining parseable for lifecycle."""
+        from sanity_gravity.core.registry import (
             OFFICIAL_TAGS,
             VALID_TAGS,
-            parse_tag,
+            resolve_tag,
             tag_tier,
         )
 
-        # gc tags across every base dimension (parse_tag → (base, agent, ...)).
-        gc_tags = [t for t in VALID_TAGS if parse_tag(t)[1] == "gc"]
-        assert len(gc_tags) == 14
-        assert not any(parse_tag(t)[1] == "gc" for t in OFFICIAL_TAGS)
-        # Everything else is untouched by gc's retirement.
-        assert set(VALID_TAGS) - set(gc_tags) == set(OFFICIAL_TAGS)
+        gc_tags = [t for t in VALID_TAGS if resolve_tag(t).agent == "gc"]
+        # Derived from the tier filter rather than counted: gc is the only
+        # deprecated plugin, so every desktop that lands widens both sides
+        # at once and no literal can quietly stop matching the tree.
+        deprecated = [
+            t for t in VALID_TAGS if tag_tier(resolve_tag(t)) == "deprecated"
+        ]
+        assert gc_tags and sorted(gc_tags) == sorted(deprecated)
+        assert not any(resolve_tag(t).agent == "gc" for t in OFFICIAL_TAGS)
+        # Everything else is untouched by gc's retirement. Named by
+        # tier, not by slug: gc is no longer the only non-official agent.
+        non_official = {
+            t for t in VALID_TAGS if tag_tier(resolve_tag(t)) != "official"
+        }
+        assert set(gc_tags) <= non_official
+        assert set(VALID_TAGS) - non_official == set(OFFICIAL_TAGS)
         for t in gc_tags:
-            assert tag_tier(t) == "deprecated"
-            parse_tag(t)  # must not raise
+            assert tag_tier(resolve_tag(t)) == "deprecated"
+            resolve_tag(t)  # must not raise
 
     def test_list_json_emits_official_tags_only(self, capsys):
         """``list --json`` is the CI matrix source; it must enumerate the
@@ -151,7 +190,8 @@ class TestCliEnumeration:
 
         with patch.object(status_mod, "OFFICIAL_TAGS", ["aa-none-ssh"]), \
              patch.object(
-                 status_mod, "VALID_TAGS", ["aa-none-ssh", "dd-none-ssh"]
+                 status_mod, "VALID_TAG_VALUES",
+                 (Tag.parse("aa-none-ssh"), Tag.parse("dd-none-ssh")),
              ):
             status_mod.list_variants(argparse.Namespace(json_output=True))
         assert json.loads(capsys.readouterr().out) == ["aa-none-ssh"]
@@ -165,7 +205,7 @@ class TestCliEnumeration:
             )
 
         with patch.object(
-                 status_mod, "VALID_TAGS",
+                 status_mod, "VALID_TAG_VALUES",
                  ["aa-none-ssh", "dd-none-ssh", "co-none-ssh"],
              ), \
              patch.object(status_mod, "tag_tier", side_effect=fake_tier):
@@ -174,19 +214,38 @@ class TestCliEnumeration:
         assert "deprecated" in out
         assert "community" in out
 
+    def test_list_human_output_names_the_bases(self, capsys):
+        """The matrix lists every base and the tag format shows where
+        it goes, so a ``-debian`` tag in the list below is explained."""
+        from sanity_gravity.verbs import status as status_mod
+
+        status_mod.list_variants(argparse.Namespace(json_output=False))
+        out = capsys.readouterr().out
+        assert "Bases:" in out
+        assert "{agent}-{desktop}-{connector}[-{base}]" in out
+        for m in status_mod.get_registry().base_images.values():
+            assert m.name in out
+
 
 # ---------------------------------------------------------------------------
 # Build enumeration: ``build all`` follows the official set.
 # ---------------------------------------------------------------------------
 
 
+def _layer_name(node):
+    """Rendered layer name of a PlanNode, via the one grammar owner."""
+    from sanity_gravity.domain.naming import Naming
+
+    return Naming.layer(node.layer)
+
+
 class TestBuildAllTierFilter:
-    def _run_build(self, **ctx_kwargs):
+    def _run_build_all(self):
         from sanity_gravity.core.eventbus import EventBus
         from sanity_gravity.core.orchestrator import (
+            _BUILD_PHASES,
             BuildContext,
             Orchestrator,
-            _BUILD_PHASES,
         )
         from sanity_gravity.core.reporter import Reporter
         from sanity_gravity.hooks.build import register_builtin_build_hooks
@@ -196,54 +255,33 @@ class TestBuildAllTierFilter:
         ctx = BuildContext(
             reporter=Reporter(sinks=[], run_id="test"),
             dry_run=True,
-            **ctx_kwargs,
+            targets=["all"],
         )
         Orchestrator(bus, ctx.reporter).run(_BUILD_PHASES, ctx)
         return ctx
 
-    def _run_build_all(self):
-        return self._run_build(targets=["all"])
-
     def test_build_all_plans_only_official_tags(self, monkeypatch):
         import sanity_gravity.hooks.build as build_hooks
 
-        monkeypatch.setattr(build_hooks, "OFFICIAL_TAGS", ["cc-none-ssh"])
+        monkeypatch.setattr(build_hooks, "OFFICIAL_TAG_VALUES",
+                            (Tag.parse("cc-none-ssh"),))
         ctx = self._run_build_all()
-        planned = [step[1] for step in ctx.plan]
+        planned = [_layer_name(node) for node in ctx.plan]
         # Finals restricted to the official set; intermediates follow.
         assert [n for n in planned if not n.startswith("_")] == ["cc-none-ssh"]
         assert set(n for n in planned if n.startswith("_")) == {
-            "_base", "_base-none", "_cc-none",
+            "_ubuntu", "_ubuntu-none", "_ubuntu-none-cc",
         }
 
     def test_build_all_finals_match_official_tags(self):
-        from sanity_gravity.cli.registry import OFFICIAL_TAGS
+        from sanity_gravity.core.registry import OFFICIAL_TAGS
 
         ctx = self._run_build_all()
-        finals = [n for _, n, _ in ctx.plan if not n.startswith("_")]
+        finals = [
+            _layer_name(node) for node in ctx.plan
+            if not _layer_name(node).startswith("_")
+        ]
         assert finals == list(OFFICIAL_TAGS)
-
-    def test_layer_desktop_follows_official_tier(self, monkeypatch):
-        import sanity_gravity.hooks.build as build_hooks
-
-        monkeypatch.setattr(build_hooks, "OFFICIAL_TAGS", ["cc-none-ssh"])
-        ctx = self._run_build(targets=[], layer_target="desktop")
-        planned = [n for _, n, _ in ctx.plan]
-        assert "_base-none" in planned
-        # xfce exists in the registry, but no official tag references it
-        # in this scenario: the default enumeration must skip it, same
-        # as the agent / connector layer branches.
-        assert "_base-xfce" not in planned
-
-    def test_layer_desktop_explicit_target_ignores_tier(self, monkeypatch):
-        import sanity_gravity.hooks.build as build_hooks
-
-        monkeypatch.setattr(build_hooks, "OFFICIAL_TAGS", ["cc-none-ssh"])
-        ctx = self._run_build(
-            targets=[], layer_target="desktop", layer_target_specific="xfce",
-        )
-        planned = [n for _, n, _ in ctx.plan]
-        assert "_base-xfce" in planned
 
 
 # ---------------------------------------------------------------------------
@@ -253,7 +291,7 @@ class TestBuildAllTierFilter:
 
 class TestDeprecationWarnings:
     def test_build_explicit_deprecated_target_warns_but_proceeds(
-        self, monkeypatch
+        self, tmp_path, monkeypatch
     ):
         monkeypatch.chdir(_REPO_ROOT)
         from sanity_gravity.core.reporter import Reporter
@@ -262,14 +300,15 @@ class TestDeprecationWarnings:
         args = argparse.Namespace(
             no_cache=False,
             list_intermediates=False,
-            layer=None,
-            layer_target=None,
             variant=["cc-none-ssh"],
             dry_run=True,
             json_output=False,
-            reporter=Reporter(sinks=[], run_id="test"),
+            # The executor appends every planned action to
+            # <base_dir>/<run_id>/actions.jsonl even in dry-run; the
+            # default base is the developer's ~/.cache.
+            reporter=Reporter(sinks=[], run_id="test", base_dir=tmp_path / "runs"),
         )
-        with patch("sanity_gravity.cli.registry.tag_tier",
+        with patch("sanity_gravity.core.registry.tag_tier",
                    return_value="deprecated"), \
              patch.object(build_mod, "print_warning") as warn:
             build_mod.build(args)  # must not raise / exit
@@ -289,16 +328,21 @@ class TestDeprecationWarnings:
             dry_run=True,
         )
 
-    def test_up_deprecated_tag_warns_but_proceeds(self, tmp_path, monkeypatch):
+    def test_up_deprecated_tag_warns_but_proceeds(self, tmp_path, monkeypatch,
+                                                  fake_proc):
         monkeypatch.chdir(tmp_path)
         from sanity_gravity.core.reporter import build_default_reporter
         from sanity_gravity.verbs import up as up_mod
 
+        # The git-compose hook asks ProxyManager whether the proxy unit
+        # is enabled, which really shelled out to the HOST's systemd --
+        # so this test's outcome depended on the machine it ran on.
+        fake_proc.script("systemctl", stdout="disabled")
         reporter = build_default_reporter(
             log_format="text", base=tmp_path / "runs"
         )
         try:
-            with patch("sanity_gravity.cli.registry.tag_tier",
+            with patch("sanity_gravity.core.registry.tag_tier",
                        return_value="deprecated"), \
                  patch.object(up_mod, "print_warning") as warn, \
                  patch("sanity_gravity.verbs.up.get_uid_gid_user",
@@ -311,17 +355,18 @@ class TestDeprecationWarnings:
         ]
         assert deprecation_calls, "up must warn about a deprecated tag"
 
-    def test_up_community_tag_is_quiet(self, tmp_path, monkeypatch):
+    def test_up_community_tag_is_quiet(self, tmp_path, monkeypatch, fake_proc):
         """Community tags build/up without noise; only deprecated warns."""
         monkeypatch.chdir(tmp_path)
         from sanity_gravity.core.reporter import build_default_reporter
         from sanity_gravity.verbs import up as up_mod
 
+        fake_proc.script("systemctl", stdout="disabled")
         reporter = build_default_reporter(
             log_format="text", base=tmp_path / "runs"
         )
         try:
-            with patch("sanity_gravity.cli.registry.tag_tier",
+            with patch("sanity_gravity.core.registry.tag_tier",
                        return_value="community"), \
                  patch.object(up_mod, "print_warning") as warn, \
                  patch("sanity_gravity.verbs.up.get_uid_gid_user",
@@ -332,3 +377,57 @@ class TestDeprecationWarnings:
         assert not any(
             "deprecated" in c[0][0] for c in warn.call_args_list
         )
+
+
+# ---------------------------------------------------------------------------
+# Registry projection: values, not just keys.
+#
+# Mutation testing showed these unguarded: the list/status payload asserted
+# only that "requires_gui" was PRESENT, so rewriting the capability probe to
+# a constant survived; DEFAULT_TAG had no test at all, so changing what a
+# bare `sanity-cli build` builds turned nothing red.
+# ---------------------------------------------------------------------------
+
+
+def test_default_tag_is_pinned():
+    """DEFAULT_TAG decides what a bare `build` / `up` acts on and is
+    printed as 'Default:' by `list`; changing it is a user-visible
+    change, not an implementation detail."""
+    from sanity_gravity.core.registry import DEFAULT_TAG, VALID_TAGS
+
+    assert DEFAULT_TAG == "ag-xfce-kasm"
+    assert DEFAULT_TAG in VALID_TAGS
+
+
+def test_legacy_dim_dicts_projects_capabilities_not_just_keys():
+    """requires_gui/has_gui are derived from the capability lists; a
+    test that only checks the key exists cannot see the derivation
+    collapse to a constant."""
+    from sanity_gravity.core.registry import AGENTS, CONNECTORS, DESKTOPS
+
+    agents, connectors, desktops = AGENTS, CONNECTORS, DESKTOPS
+
+    # ag needs a display, cc does not - the flag must discriminate.
+    assert agents["ag"]["requires_gui"] is True
+    assert agents["cc"]["requires_gui"] is False
+    # xfce provides a display, none does not.
+    assert desktops["xfce"]["has_gui"] is True
+    assert desktops["none"]["has_gui"] is False
+    # kasm is a GUI connector, ssh is not.
+    assert connectors["kasm"]["requires_gui"] is True
+    assert connectors["ssh"]["requires_gui"] is False
+    # name and tier are carried through verbatim.
+    assert agents["ag"]["name"] and isinstance(agents["ag"]["name"], str)
+    assert agents["gc"]["tier"] == "deprecated"
+    assert agents["ag"]["tier"] == "official"
+
+
+def test_deprecation_warning_text_and_none_for_other_tiers():
+    from sanity_gravity.core.registry import deprecation_warning, resolve_tag
+
+    assert deprecation_warning(resolve_tag("ag-xfce-kasm")) is None
+    msg = deprecation_warning(resolve_tag("gc-xfce-kasm"))
+    assert msg is not None
+    assert "deprecated plugin" in msg
+    assert "excluded from CI" in msg
+    assert "no longer published to GHCR" in msg
